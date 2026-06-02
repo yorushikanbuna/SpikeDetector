@@ -7,6 +7,10 @@ cmake_policy(SET CMP0135 NEW)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+if(MSVC)
+    add_compile_options(/utf-8)
+endif()
+
 # libtiff — FetchContent auto-download, zero pre-install
 include(FetchContent)
 FetchContent_Declare(
