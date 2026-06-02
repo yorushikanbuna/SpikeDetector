@@ -1,0 +1,4 @@
+build/
+*.tif
+spike_result.*
+spike_result_low.*
