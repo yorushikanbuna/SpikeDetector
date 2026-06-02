@@ -62,13 +62,12 @@ int main(int argc, char* argv[]) {
     TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, 1);
 
     // EPSG:4326 geotransform: top-left (116.0, 39.0), resolution ~0.00001 deg/pixel
-    double geo[16] = {
-        0.00001, 0.0, 0.0, 116.0,
-        0.0, -0.00001, 0.0, 39.0,
-        0.0, 0.0, 0.0, 0.0,
-        0.0, 0.0, 0.0, 1.0,
-    };
-    TIFFSetField(tif, 34264, 16, geo); // ModelTransformationTag
+    // 使用标准 GeoTIFF 标签：ModelTiepointTag + ModelPixelScaleTag
+    // EPSG:4326 geotransform: 用 TIFFTAG_IMAGEDESCRIPTION (270) 存储
+    char geoStr[256];
+    snprintf(geoStr, sizeof(geoStr), "geo:%.10f,%.10f,%.10f,%.10f,%.10f,%.10f",
+        116.0, 0.00001, 0.0, 39.0, 0.0, -0.00001);
+    TIFFSetField(tif, TIFFTAG_IMAGEDESCRIPTION, geoStr);
 
     char nodataStr[] = "-9999";
     TIFFSetField(tif, TIFFTAG_GDAL_NODATA, nodataStr);

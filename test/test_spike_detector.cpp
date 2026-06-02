@@ -42,7 +42,7 @@ void test_extract_window_nodata() {
     data[2 * 5 + 2] = -9999.0f;
     RasterView rv{data, 5, 5, -9999.0f, true};
     CircleWindow w = extractWindow(rv, 2, 2, 1, 1);
-    assert(w.inner_total == 5);
+    assert(w.inner_total == 4); // NoData中心跳过，不计入total
     assert(w.inner_values.size() == 4);
 }
 

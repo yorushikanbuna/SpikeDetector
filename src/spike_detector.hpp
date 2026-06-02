@@ -69,20 +69,16 @@ inline CircleWindow extractWindow(const RasterView& raster,
         for (int dc = -maxRadius; dc <= maxRadius; ++dc) {
             int row = centerRow + dr;
             int col = centerCol + dc;
-            if (!raster.inBounds(row, col)) continue;
+            if (!raster.isValid(row, col)) continue;
 
             double distSq = dr * dr + dc * dc;
 
             if (distSq <= rInnerSq) {
                 w.inner_total++;
-                if (raster.isValid(row, col)) {
-                    w.inner_values.push_back(raster.at(row, col));
-                }
+                w.inner_values.push_back(raster.at(row, col));
             } else if (distSq <= rOuterSq) {
                 w.outer_total++;
-                if (raster.isValid(row, col)) {
-                    w.outer_values.push_back(raster.at(row, col));
-                }
+                w.outer_values.push_back(raster.at(row, col));
             }
         }
     }
@@ -241,6 +237,8 @@ inline void mergeComponent(const std::vector<DetectedPoint>& points,
     int count = 0;
     for (int idx : indices) {
         auto& p = points[idx];
+        result.rows.push_back(p.row);
+        result.cols.push_back(p.col);
         sum_x += p.col;
         sum_y += p.row;
         count++;
@@ -345,7 +343,7 @@ inline bool writeCsv(const std::string& path, const std::vector<SpikeResult>& sp
     std::fprintf(f, "Name,Type,Altitude,Height,Color,Spec\n");
     for (size_t i = 0; i < spikes.size(); ++i) {
         auto& s = spikes[i];
-        std::fprintf(f, "Obstacle_%zu,Obstacle,%.10f,%.10f,#00FBFF,\n",
+        std::fprintf(f, "障碍物_%zu,Obstacle,%.10f,%.10f,#00FBFF,\n",
             i + 1, s.altitude, s.height);
     }
     std::fclose(f);
@@ -413,8 +411,10 @@ inline bool writeShapefile(const std::string& basePath,
     for (int i = 0; i < 4; i++) writeLittleEndianDouble(shx, 0.0);
 
     int32_t recordStart = 50; // 以 16-bit 字为单位
+    int recordNum = 0;
 
     for (const auto& s : spikes) {
+        recordNum++;
         int numVertices = (int)s.poly_x.size();
         int contentWords = 4 + 8*4 + 4 + 4 + 4 + numVertices * 16; // 字节
         contentWords /= 2; // 转为 16-bit 字
@@ -422,7 +422,7 @@ inline bool writeShapefile(const std::string& basePath,
         writeBigEndianInt32(shx, recordStart);
         writeBigEndianInt32(shx, contentWords);
 
-        writeBigEndianInt32(shp, 1); // 记录编号
+        writeBigEndianInt32(shp, recordNum); // 记录编号
         writeBigEndianInt32(shp, contentWords);
 
         writeLittleEndianInt32(shp, 5); // Polygon
@@ -503,7 +503,7 @@ inline bool writeShapefile(const std::string& basePath,
         uint8_t del = ' ';
         std::fwrite(&del, 1, 1, dbf);
 
-        snprintf(buf, sizeof(buf), "Obstacle_%d", id);
+        snprintf(buf, sizeof(buf), "障碍物_%d", id);
         int len = (int)std::strlen(buf);
         std::fwrite(buf, 1, len, dbf);
         for (int j = len; j < 32; j++) std::fputc(' ', dbf);

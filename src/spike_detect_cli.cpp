@@ -81,17 +81,12 @@ int main(int argc, char* argv[]) {
         std::printf("NoData value: %.1f\n", nodata);
     }
 
-    // Geotransform from ModelTransformationTag (34264)
+    // Geotransform: 从 TIFFTAG_IMAGEDESCRIPTION (270) 读取 "geo:..." 前缀
     double geo[6] = {0, 1, 0, 0, 0, 1};
-    uint16_t modelCount = 0;
-    double* modelTrans = nullptr;
-    if (TIFFGetField(tif, 34264, &modelCount, &modelTrans) && modelCount == 16) {
-        geo[0] = modelTrans[3];
-        geo[1] = modelTrans[0];
-        geo[2] = modelTrans[1];
-        geo[3] = modelTrans[7];
-        geo[4] = modelTrans[4];
-        geo[5] = modelTrans[5];
+    char* descStr = nullptr;
+    if (TIFFGetField(tif, TIFFTAG_IMAGEDESCRIPTION, &descStr)) {
+        sscanf(descStr, "geo:%lf,%lf,%lf,%lf,%lf,%lf",
+            &geo[0], &geo[1], &geo[2], &geo[3], &geo[4], &geo[5]);
     }
     std::printf("GeoTransform: [%.6f, %.6f, %.6f, %.6f, %.6f, %.6f]\n",
         geo[0], geo[1], geo[2], geo[3], geo[4], geo[5]);
@@ -127,7 +122,7 @@ int main(int argc, char* argv[]) {
         std::printf("%-12s %12s %10s\n", "Name", "Altitude", "Height");
         for (size_t i = 0; i < spikes.size(); ++i) {
             auto& s = spikes[i];
-            std::printf("Obstacle_%-3zu %12.4f %10.4f\n", i + 1, s.altitude, s.height);
+            std::printf("障碍物_%-3zu %12.4f %10.4f\n", i + 1, s.altitude, s.height);
         }
     }
 
