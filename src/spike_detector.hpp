@@ -10,6 +10,11 @@
 #include <limits>
 #include <queue>
 
+// MSVC 兼容 snprintf
+#if defined(_MSC_VER) && _MSC_VER < 1900
+#define snprintf _snprintf
+#endif
+
 /// 栅格数据轻量视图
 struct RasterView {
     const float* data;
@@ -308,4 +313,226 @@ inline std::vector<SpikeResult> mergeAdjacent(
         results.push_back(r);
     }
     return results;
+}
+
+// ===== 字节序工具 =====
+
+inline void writeBigEndianInt32(FILE* f, int32_t v) {
+    uint32_t raw;
+    std::memcpy(&raw, &v, 4);
+    uint32_t test = 1;
+    bool isLittle = (*(uint8_t*)&test == 1);
+    if (isLittle) {
+        raw = ((raw & 0x0000FFFF) << 16) | ((raw & 0xFFFF0000) >> 16);
+        raw = ((raw & 0x00FF00FF) << 8)  | ((raw & 0xFF00FF00) >> 8);
+    }
+    std::fwrite(&raw, 4, 1, f);
+}
+
+inline void writeLittleEndianInt32(FILE* f, int32_t v) {
+    std::fwrite(&v, 4, 1, f);
+}
+
+inline void writeLittleEndianDouble(FILE* f, double v) {
+    std::fwrite(&v, 8, 1, f);
+}
+
+// ===== CSV 输出 =====
+
+inline bool writeCsv(const std::string& path, const std::vector<SpikeResult>& spikes) {
+    FILE* f = std::fopen(path.c_str(), "w");
+    if (!f) return false;
+    std::fprintf(f, "Name,Type,Altitude,Height,Color,Spec\n");
+    for (size_t i = 0; i < spikes.size(); ++i) {
+        auto& s = spikes[i];
+        std::fprintf(f, "Obstacle_%zu,Obstacle,%.10f,%.10f,#00FBFF,\n",
+            i + 1, s.altitude, s.height);
+    }
+    std::fclose(f);
+    return true;
+}
+
+// ===== Shapefile 输出（多边形） =====
+
+inline bool writeShapefile(const std::string& basePath,
+                            const std::vector<SpikeResult>& spikes) {
+    std::string shpPath = basePath + ".shp";
+    std::string shxPath = basePath + ".shx";
+    std::string dbfPath = basePath + ".dbf";
+
+    FILE* shp = std::fopen(shpPath.c_str(), "wb");
+    FILE* shx = std::fopen(shxPath.c_str(), "wb");
+    FILE* dbf = std::fopen(dbfPath.c_str(), "wb");
+    if (!shp || !shx || !dbf) {
+        if (shp) std::fclose(shp);
+        if (shx) std::fclose(shx);
+        if (dbf) std::fclose(dbf);
+        return false;
+    }
+
+    double bbox[4] = {0, 0, 0, 0};
+    if (!spikes.empty()) {
+        bbox[0] = spikes[0].poly_x[0];
+        bbox[1] = spikes[0].poly_y[0];
+        bbox[2] = bbox[0];
+        bbox[3] = bbox[1];
+        for (auto& s : spikes) {
+            for (size_t i = 0; i < s.poly_x.size(); ++i) {
+                if (s.poly_x[i] < bbox[0]) bbox[0] = s.poly_x[i];
+                if (s.poly_x[i] > bbox[2]) bbox[2] = s.poly_x[i];
+                if (s.poly_y[i] < bbox[1]) bbox[1] = s.poly_y[i];
+                if (s.poly_y[i] > bbox[3]) bbox[3] = s.poly_y[i];
+            }
+        }
+    }
+
+    int32_t numRecords = (int32_t)spikes.size();
+
+    // SHP 文件头（100 字节）
+    writeBigEndianInt32(shp, 9994);
+    for (int i = 0; i < 5; i++) writeBigEndianInt32(shp, 0);
+    writeBigEndianInt32(shp, 0); // 文件长度占位
+    writeLittleEndianInt32(shp, 1000);
+    writeLittleEndianInt32(shp, 5); // Polygon
+    writeLittleEndianDouble(shp, bbox[0]);
+    writeLittleEndianDouble(shp, bbox[1]);
+    writeLittleEndianDouble(shp, bbox[2]);
+    writeLittleEndianDouble(shp, bbox[3]);
+    for (int i = 0; i < 4; i++) writeLittleEndianDouble(shp, 0.0);
+
+    // SHX 文件头（100 字节）
+    writeBigEndianInt32(shx, 9994);
+    for (int i = 0; i < 5; i++) writeBigEndianInt32(shx, 0);
+    writeBigEndianInt32(shx, 0); // 占位
+    writeLittleEndianInt32(shx, 1000);
+    writeLittleEndianInt32(shx, 5);
+    writeLittleEndianDouble(shx, bbox[0]);
+    writeLittleEndianDouble(shx, bbox[1]);
+    writeLittleEndianDouble(shx, bbox[2]);
+    writeLittleEndianDouble(shx, bbox[3]);
+    for (int i = 0; i < 4; i++) writeLittleEndianDouble(shx, 0.0);
+
+    int32_t recordStart = 50; // 以 16-bit 字为单位
+
+    for (const auto& s : spikes) {
+        int numVertices = (int)s.poly_x.size();
+        int contentWords = 4 + 8*4 + 4 + 4 + 4 + numVertices * 16; // 字节
+        contentWords /= 2; // 转为 16-bit 字
+
+        writeBigEndianInt32(shx, recordStart);
+        writeBigEndianInt32(shx, contentWords);
+
+        writeBigEndianInt32(shp, 1); // 记录编号
+        writeBigEndianInt32(shp, contentWords);
+
+        writeLittleEndianInt32(shp, 5); // Polygon
+        double pbbox[4] = {s.poly_x[0], s.poly_y[0], s.poly_x[0], s.poly_y[0]};
+        for (int i = 0; i < numVertices; ++i) {
+            if (s.poly_x[i] < pbbox[0]) pbbox[0] = s.poly_x[i];
+            if (s.poly_x[i] > pbbox[2]) pbbox[2] = s.poly_x[i];
+            if (s.poly_y[i] < pbbox[1]) pbbox[1] = s.poly_y[i];
+            if (s.poly_y[i] > pbbox[3]) pbbox[3] = s.poly_y[i];
+        }
+        writeLittleEndianDouble(shp, pbbox[0]);
+        writeLittleEndianDouble(shp, pbbox[1]);
+        writeLittleEndianDouble(shp, pbbox[2]);
+        writeLittleEndianDouble(shp, pbbox[3]);
+        writeLittleEndianInt32(shp, 1);
+        writeLittleEndianInt32(shp, numVertices);
+        writeLittleEndianInt32(shp, 0);
+        for (int i = 0; i < numVertices; ++i) {
+            writeLittleEndianDouble(shp, s.poly_x[i]);
+            writeLittleEndianDouble(shp, s.poly_y[i]);
+        }
+
+        recordStart += 4 + contentWords;
+    }
+
+    // 回填文件长度
+    long shpEnd = std::ftell(shp);
+    std::fseek(shp, 24, SEEK_SET);
+    writeBigEndianInt32(shp, (int32_t)(shpEnd / 2));
+    std::fseek(shp, shpEnd, SEEK_SET);
+
+    long shxEnd = std::ftell(shx);
+    std::fseek(shx, 24, SEEK_SET);
+    writeBigEndianInt32(shx, (int32_t)(shxEnd / 2));
+    std::fseek(shx, shxEnd, SEEK_SET);
+
+    // ===== DBF =====
+    int numFields = 6;
+    struct FieldDef { const char* name; char type; int len; int dec; };
+    FieldDef fields[] = {
+        {"Name",     'C', 32,  0},
+        {"Type",     'C', 32,  0},
+        {"Altitude", 'N', 31, 10},
+        {"Height",   'N', 31, 10},
+        {"Color",    'C', 32,  0},
+        {"Spec",     'C', 193, 0},
+    };
+
+    int headerLen = 32 + numFields * 32 + 1;
+    int recordLen = 1; // 删除标记字节
+    for (int i = 0; i < numFields; i++) recordLen += fields[i].len;
+
+    uint8_t dbfHeader[32] = {};
+    dbfHeader[0] = 0x03;
+    dbfHeader[1] = 126; dbfHeader[2] = 6; dbfHeader[3] = 2;
+    std::memcpy(dbfHeader + 4, &numRecords, 4);
+    int16_t hdrLen16 = (int16_t)headerLen;
+    std::memcpy(dbfHeader + 8, &hdrLen16, 2);
+    int16_t recLen16 = (int16_t)recordLen;
+    std::memcpy(dbfHeader + 10, &recLen16, 2);
+    std::fwrite(dbfHeader, 32, 1, dbf);
+
+    for (int i = 0; i < numFields; i++) {
+        uint8_t fd[32] = {};
+        std::strncpy((char*)fd, fields[i].name, 10);
+        fd[11] = fields[i].type;
+        fd[16] = (uint8_t)fields[i].len;
+        fd[17] = (uint8_t)fields[i].dec;
+        std::fwrite(fd, 32, 1, dbf);
+    }
+    uint8_t term = 0x0D;
+    std::fwrite(&term, 1, 1, dbf);
+
+    int id = 0;
+    char buf[256];
+    for (const auto& s : spikes) {
+        id++;
+        uint8_t del = ' ';
+        std::fwrite(&del, 1, 1, dbf);
+
+        snprintf(buf, sizeof(buf), "Obstacle_%d", id);
+        int len = (int)std::strlen(buf);
+        std::fwrite(buf, 1, len, dbf);
+        for (int j = len; j < 32; j++) std::fputc(' ', dbf);
+
+        const char* typeStr = "Obstacle";
+        len = (int)std::strlen(typeStr);
+        std::fwrite(typeStr, 1, len, dbf);
+        for (int j = len; j < 32; j++) std::fputc(' ', dbf);
+
+        snprintf(buf, sizeof(buf), "%.10f", s.altitude);
+        len = (int)std::strlen(buf);
+        std::fwrite(buf, 1, len, dbf);
+        for (int j = len; j < 31; j++) std::fputc(' ', dbf);
+
+        snprintf(buf, sizeof(buf), "%.10f", s.height);
+        len = (int)std::strlen(buf);
+        std::fwrite(buf, 1, len, dbf);
+        for (int j = len; j < 31; j++) std::fputc(' ', dbf);
+
+        const char* colorStr = "#00FBFF";
+        len = (int)std::strlen(colorStr);
+        std::fwrite(colorStr, 1, len, dbf);
+        for (int j = len; j < 32; j++) std::fputc(' ', dbf);
+
+        for (int j = 0; j < 193; j++) std::fputc(' ', dbf);
+    }
+
+    std::fclose(shp);
+    std::fclose(shx);
+    std::fclose(dbf);
+    return true;
 }

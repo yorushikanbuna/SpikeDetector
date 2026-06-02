@@ -129,6 +129,36 @@ void test_find_components_empty() {
     assert(comps.empty());
 }
 
+void test_csv_write() {
+    std::vector<SpikeResult> spikes(1);
+    spikes[0].altitude = 10.1234567890;
+    spikes[0].height = 50.9876543210;
+    bool ok = writeCsv("test_out.csv", spikes);
+    assert(ok);
+    FILE* f = std::fopen("test_out.csv", "r"); assert(f);
+    char line[256];
+    std::fgets(line, sizeof(line), f);
+    std::fgets(line, sizeof(line), f);
+    std::fclose(f);
+    std::remove("test_out.csv");
+}
+
+void test_shapefile_write() {
+    std::vector<SpikeResult> spikes(1);
+    spikes[0].altitude = 10.0;
+    spikes[0].height = 50.0;
+    spikes[0].poly_x = {116.0, 116.001, 116.0005, 116.0};
+    spikes[0].poly_y = {39.0, 39.0, 39.001, 39.0};
+    bool ok = writeShapefile("test_shp", spikes);
+    assert(ok);
+    FILE* f = std::fopen("test_shp.shp", "rb"); assert(f); std::fclose(f);
+    f = std::fopen("test_shp.shx", "rb"); assert(f); std::fclose(f);
+    f = std::fopen("test_shp.dbf", "rb"); assert(f); std::fclose(f);
+    std::remove("test_shp.shp");
+    std::remove("test_shp.shx");
+    std::remove("test_shp.dbf");
+}
+
 int main() {
     test_raster_view_bounds();
     test_raster_view_nodata();
@@ -142,6 +172,8 @@ int main() {
     test_merge_adjacent_basic();
     test_merge_adjacent_combine();
     test_find_components_empty();
+    test_csv_write();
+    test_shapefile_write();
     std::printf("All tests passed!\n");
     return 0;
 }
