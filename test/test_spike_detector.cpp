@@ -54,6 +54,81 @@ void test_vec_max_min() {
     assert(vecMin(empty) == std::numeric_limits<float>::max());
 }
 
+void test_detect_spikes_basic() {
+    float data[2500]; // 50x50
+    for (int i = 0; i < 2500; i++) data[i] = 0.0f;
+    data[25 * 50 + 25] = 100.0f;
+    data[25 * 50 + 26] = 90.0f;
+    RasterView rv{data, 50, 50, -9999.0f, true};
+    double geo[6] = {116.0, 0.00001, 0.0, 39.0, 0.0, -0.00001};
+
+    auto pts = detectSpikes(rv, 2, 3, 40.0f, 0.5, geo);
+    assert(!pts.empty());
+    bool found = false;
+    for (auto& p : pts) {
+        if (p.row == 25 && p.col == 25) {
+            found = true;
+            assert(p.height > 40.0);
+            assert(p.altitude >= 0.0);
+            assert(p.poly_x.size() == 17);
+            break;
+        }
+    }
+    assert(found);
+}
+
+void test_detect_spikes_no_spike() {
+    float data[400]; // 20x20
+    for (int i = 0; i < 400; i++) data[i] = 0.0f;
+    RasterView rv{data, 20, 20, -9999.0f, true};
+    double geo[6] = {116.0, 0.00001, 0.0, 39.0, 0.0, -0.00001};
+    auto pts = detectSpikes(rv, 2, 3, 40.0f, 0.5, geo);
+    assert(pts.empty());
+}
+
+void test_detect_spikes_edge_skip() {
+    float data[400];
+    for (int i = 0; i < 400; i++) data[i] = 0.0f;
+    data[2 * 20 + 2] = 200.0f;
+    RasterView rv{data, 20, 20, -9999.0f, true};
+    double geo[6] = {116.0, 0.00001, 0.0, 39.0, 0.0, -0.00001};
+    auto pts = detectSpikes(rv, 2, 3, 40.0f, 0.5, geo);
+    for (auto& p : pts) assert(!(p.row == 2 && p.col == 2));
+}
+
+void test_merge_adjacent_basic() {
+    std::vector<DetectedPoint> pts(2);
+    pts[0].row = 10; pts[0].col = 10; pts[0].altitude = 5; pts[0].height = 50;
+    pts[1].row = 30; pts[1].col = 30; pts[1].altitude = 8; pts[1].height = 45;
+    for (int i = 0; i < 2; i++) {
+        pts[i].poly_x = {0.0 + i, 0.001 + i, 0.0005 + i, 0.0 + i};
+        pts[i].poly_y = {0.0, 0.0, 0.001, 0.0};
+    }
+    auto merged = mergeAdjacent(pts);
+    assert(merged.size() == 2);
+}
+
+void test_merge_adjacent_combine() {
+    std::vector<DetectedPoint> pts(2);
+    pts[0].row = 10; pts[0].col = 10; pts[0].altitude = 5; pts[0].height = 50;
+    pts[1].row = 10; pts[1].col = 11; pts[1].altitude = 3; pts[1].height = 42;
+    for (int i = 0; i < 2; i++) {
+        pts[i].poly_x = {0.0 + i*0.1, 0.01 + i*0.1, 0.005 + i*0.1, 0.0 + i*0.1};
+        pts[i].poly_y = {0.0, 0.0, 0.01, 0.0};
+    }
+    auto merged = mergeAdjacent(pts);
+    assert(merged.size() == 1);
+    assert(merged[0].altitude == 3.0);
+    assert(merged[0].height == 50.0);
+    assert(merged[0].poly_x.size() > 3);
+}
+
+void test_find_components_empty() {
+    std::vector<DetectedPoint> empty;
+    auto comps = findConnectedComponents(empty);
+    assert(comps.empty());
+}
+
 int main() {
     test_raster_view_bounds();
     test_raster_view_nodata();
@@ -61,6 +136,12 @@ int main() {
     test_extract_window_basic();
     test_extract_window_nodata();
     test_vec_max_min();
+    test_detect_spikes_basic();
+    test_detect_spikes_no_spike();
+    test_detect_spikes_edge_skip();
+    test_merge_adjacent_basic();
+    test_merge_adjacent_combine();
+    test_find_components_empty();
     std::printf("All tests passed!\n");
     return 0;
 }

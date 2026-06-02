@@ -99,3 +99,213 @@ inline float vecMin(const std::vector<float>& v) {
     for (float x : v) if (x < m) m = x;
     return m;
 }
+
+// Math constant for MSVC compatibility
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+/// 单个检出点
+struct DetectedPoint {
+    int row, col;
+    double altitude;
+    double height;
+    std::vector<double> poly_x;
+    std::vector<double> poly_y;
+};
+
+/// 合并后的尖刺结果
+struct SpikeResult {
+    std::vector<int> rows, cols;
+    double center_x, center_y;
+    double altitude;
+    double height;
+    std::vector<double> poly_x;
+    std::vector<double> poly_y;
+};
+
+/// 生成内圆 Polygon 顶点（N=16 边正多边形，自动闭合：17 个顶点）
+inline void buildCirclePolygon(DetectedPoint& p, int rInner, const double* geo, int N = 16) {
+    p.poly_x.reserve(N + 1);
+    p.poly_y.reserve(N + 1);
+    for (int i = 0; i <= N; ++i) {
+        double angle = 2.0 * M_PI * i / N;
+        double dx = rInner * std::cos(angle);
+        double dy = rInner * std::sin(angle);
+        p.poly_x.push_back(geo[0] + (p.col + dx) * geo[1] + (p.row + dy) * geo[2]);
+        p.poly_y.push_back(geo[3] + (p.col + dx) * geo[4] + (p.row + dy) * geo[5]);
+    }
+}
+
+/// 全图滑动窗口检测尖刺
+inline std::vector<DetectedPoint> detectSpikes(
+    const RasterView& raster,
+    int rInner, int rOuter,
+    float threshold, double minValidRatio,
+    const double* geo)
+{
+    std::vector<DetectedPoint> results;
+    int maxRadius = rInner + rOuter;
+
+    for (int row = maxRadius; row < raster.height - maxRadius; ++row) {
+        for (int col = maxRadius; col < raster.width - maxRadius; ++col) {
+            if (!raster.isValid(row, col)) continue;
+
+            CircleWindow w = extractWindow(raster, row, col, rInner, rOuter);
+            if (w.innerValidRatio() < minValidRatio) continue;
+            if (w.outerValidRatio() < minValidRatio) continue;
+            if (w.inner_values.empty() || w.outer_values.empty()) continue;
+
+            float inner_max = vecMax(w.inner_values);
+            float outer_max = vecMax(w.outer_values);
+            if (inner_max - outer_max <= threshold) continue;
+
+            std::vector<float> combined;
+            combined.reserve(w.inner_values.size() + w.outer_values.size());
+            combined.insert(combined.end(), w.inner_values.begin(), w.inner_values.end());
+            combined.insert(combined.end(), w.outer_values.begin(), w.outer_values.end());
+            float altitude = vecMin(combined);
+            double height = inner_max - altitude;
+
+            DetectedPoint p;
+            p.row = row;
+            p.col = col;
+            p.altitude = altitude;
+            p.height = height;
+            buildCirclePolygon(p, rInner, geo);
+            results.push_back(p);
+        }
+    }
+    return results;
+}
+
+/// 8-邻接判断
+inline bool isAdjacent(const DetectedPoint& a, const DetectedPoint& b) {
+    int dr = std::abs(a.row - b.row);
+    int dc = std::abs(a.col - b.col);
+    return dr <= 1 && dc <= 1 && (dr + dc > 0);
+}
+
+/// 连通分量标记（BFS，8-邻接）
+inline std::vector<std::vector<int>> findConnectedComponents(
+    const std::vector<DetectedPoint>& points)
+{
+    int n = (int)points.size();
+    std::vector<bool> visited(n, false);
+    std::vector<std::vector<int>> components;
+
+    for (int i = 0; i < n; ++i) {
+        if (visited[i]) continue;
+
+        std::vector<int> comp;
+        std::queue<int> q;
+        q.push(i);
+        visited[i] = true;
+
+        while (!q.empty()) {
+            int cur = q.front(); q.pop();
+            comp.push_back(cur);
+
+            for (int j = 0; j < n; ++j) {
+                if (visited[j]) continue;
+                if (isAdjacent(points[cur], points[j])) {
+                    visited[j] = true;
+                    q.push(j);
+                }
+            }
+        }
+        components.push_back(comp);
+    }
+    return components;
+}
+
+/// 凸包 Union 近似：收集组内所有顶点，计算凸包
+inline void mergeComponent(const std::vector<DetectedPoint>& points,
+                            const std::vector<int>& indices,
+                            SpikeResult& result) {
+    std::vector<double> all_x, all_y;
+    for (int idx : indices) {
+        auto& p = points[idx];
+        all_x.insert(all_x.end(), p.poly_x.begin(), p.poly_x.end());
+        all_y.insert(all_y.end(), p.poly_y.begin(), p.poly_y.end());
+    }
+
+    result.altitude = points[indices[0]].altitude;
+    result.height = points[indices[0]].height;
+    double sum_x = 0, sum_y = 0;
+    int count = 0;
+    for (int idx : indices) {
+        auto& p = points[idx];
+        sum_x += p.col;
+        sum_y += p.row;
+        count++;
+        if (p.altitude < result.altitude) result.altitude = p.altitude;
+        if (p.height > result.height) result.height = p.height;
+    }
+    result.center_x = sum_x / count;
+    result.center_y = sum_y / count;
+
+    int n = (int)all_x.size();
+    if (n < 3) {
+        result.poly_x = all_x;
+        result.poly_y = all_y;
+        return;
+    }
+
+    // Graham Scan
+    int pivot = 0;
+    for (int i = 1; i < n; ++i) {
+        if (all_y[i] < all_y[pivot] || (all_y[i] == all_y[pivot] && all_x[i] < all_x[pivot]))
+            pivot = i;
+    }
+
+    std::vector<int> order(n);
+    for (int i = 0; i < n; ++i) order[i] = i;
+    double px = all_x[pivot], py = all_y[pivot];
+    std::sort(order.begin(), order.end(), [&](int a, int b) {
+        if (a == pivot) return true;
+        if (b == pivot) return false;
+        double angle_a = std::atan2(all_y[a] - py, all_x[a] - px);
+        double angle_b = std::atan2(all_y[b] - py, all_x[b] - px);
+        if (std::abs(angle_a - angle_b) < 1e-12)
+            return (all_x[a]-px)*(all_x[a]-px) + (all_y[a]-py)*(all_y[a]-py)
+                 < (all_x[b]-px)*(all_x[b]-px) + (all_y[b]-py)*(all_y[b]-py);
+        return angle_a < angle_b;
+    });
+
+    std::vector<int> hull;
+    for (int idx : order) {
+        while (hull.size() >= 2) {
+            int b = hull.back();
+            int a = hull[hull.size() - 2];
+            double cross = (all_x[b] - all_x[a]) * (all_y[idx] - all_y[a])
+                         - (all_y[b] - all_y[a]) * (all_x[idx] - all_x[a]);
+            if (cross <= 0) hull.pop_back();
+            else break;
+        }
+        hull.push_back(idx);
+    }
+
+    result.poly_x.reserve(hull.size() + 1);
+    result.poly_y.reserve(hull.size() + 1);
+    for (int idx : hull) {
+        result.poly_x.push_back(all_x[idx]);
+        result.poly_y.push_back(all_y[idx]);
+    }
+    result.poly_x.push_back(all_x[hull[0]]);
+    result.poly_y.push_back(all_y[hull[0]]);
+}
+
+/// 合并邻近检出点：8-邻接连通分量 + 凸包 Union
+inline std::vector<SpikeResult> mergeAdjacent(
+    const std::vector<DetectedPoint>& points)
+{
+    auto comps = findConnectedComponents(points);
+    std::vector<SpikeResult> results;
+    for (auto& comp : comps) {
+        SpikeResult r;
+        mergeComponent(points, comp, r);
+        results.push_back(r);
+    }
+    return results;
+}
