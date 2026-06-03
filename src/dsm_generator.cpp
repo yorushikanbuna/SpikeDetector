@@ -75,6 +75,27 @@ int main(int argc, char* argv[]) {
         TIFFWriteScanline(tif, (void*)(data.data() + row * w), row, 0);
 
     TIFFClose(tif);
+
+    // 写 .tfw 世界文件（让外部 GIS 软件能正确定位 DSM）
+    // 格式: pixel_w, rot_x, rot_y, pixel_h, center_x, center_y
+    std::string tfwPath = std::string(outPath);
+    size_t dotPos = tfwPath.rfind('.');
+    if (dotPos != std::string::npos)
+        tfwPath = tfwPath.substr(0, dotPos) + ".tfw";
+    else
+        tfwPath += ".tfw";
+
+    FILE* tfw = std::fopen(tfwPath.c_str(), "w");
+    if (tfw) {
+        double pixelW = 0.00001, pixelH = -0.00001;
+        double centerX = 116.0 + pixelW / 2.0;   // 左上角像素中心 X
+        double centerY = 39.0 + pixelH / 2.0;    // 左上角像素中心 Y
+        std::fprintf(tfw, "%.10f\n0\n0\n%.10f\n%.10f\n%.10f\n",
+            pixelW, pixelH, centerX, centerY);
+        std::fclose(tfw);
+        std::printf("World file generated: %s\n", tfwPath.c_str());
+    }
+
     std::printf("DSM generated: %s\n", outPath);
     return 0;
 }

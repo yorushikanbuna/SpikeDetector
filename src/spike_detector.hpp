@@ -534,5 +534,22 @@ inline bool writeShapefile(const std::string& basePath,
     std::fclose(shp);
     std::fclose(shx);
     std::fclose(dbf);
+
+    // 写 .prj 文件（声明 EPSG:4326 坐标系）
+    std::string prjPath = basePath + ".prj";
+    FILE* prj = std::fopen(prjPath.c_str(), "w");
+    if (prj) {
+        std::fprintf(prj, "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563,AUTHORITY[\"EPSG\",\"7030\"]],AUTHORITY[\"EPSG\",\"6326\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4326\"]]\n");
+        std::fclose(prj);
+    }
+
+    // 写 .cpg 文件（声明 DBF 编码为 UTF-8，解决中文乱码）
+    std::string cpgPath = basePath + ".cpg";
+    FILE* cpg = std::fopen(cpgPath.c_str(), "w");
+    if (cpg) {
+        std::fprintf(cpg, "UTF-8\n");
+        std::fclose(cpg);
+    }
+
     return true;
 }

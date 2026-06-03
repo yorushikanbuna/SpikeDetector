@@ -154,9 +154,11 @@ void test_shapefile_write() {
     FILE* f = std::fopen("test_shp.shp", "rb"); assert(f); std::fclose(f);
     f = std::fopen("test_shp.shx", "rb"); assert(f); std::fclose(f);
     f = std::fopen("test_shp.dbf", "rb"); assert(f); std::fclose(f);
-    std::remove("test_shp.shp");
-    std::remove("test_shp.shx");
-    std::remove("test_shp.dbf");
+    f = std::fopen("test_shp.prj", "rb"); assert(f); std::fclose(f);
+    f = std::fopen("test_shp.cpg", "rb"); assert(f); std::fclose(f);
+    std::remove("test_shp.shp"); std::remove("test_shp.shx");
+    std::remove("test_shp.dbf"); std::remove("test_shp.prj");
+    std::remove("test_shp.cpg");
 }
 
 int main() {
