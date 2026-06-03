@@ -39,11 +39,11 @@ struct RasterView {
 };
 
 /// 双圈窗口提取结果
-struct CircleWindow {
-    std::vector<float> inner_values;
-    std::vector<float> outer_values;
-    int inner_total;
-    int outer_total;
+struct SquareWindow {
+    std::vector<float> inner_values;   // r_inner × r_inner 方块内有效像素
+    std::vector<float> outer_values;   // 方块外围 r_outer 宽的边框有效像素
+    int inner_total;   // = r_inner * r_inner
+    int outer_total;   // = (r_inner+2*r_outer)^2 - r_inner^2
 
     double innerValidRatio() const {
         return inner_total > 0 ? (double)inner_values.size() / inner_total : 0.0;
@@ -53,32 +53,26 @@ struct CircleWindow {
     }
 };
 
-/// 提取双圈窗口像素（内圆 + 外环，无间隙）
-inline CircleWindow extractWindow(const RasterView& raster,
-                                   int centerRow, int centerCol,
-                                   int rInner, int rOuter) {
-    CircleWindow w{};
-    w.inner_total = 0;
-    w.outer_total = 0;
+/// 提取方块窗口像素（内方 + 外围边框，无间隙）
+/// (r0,c0) 为内方块的左上角
+inline SquareWindow extractWindow(const RasterView& raster,
+                                   int r0, int c0, int rInner, int rOuter) {
+    SquareWindow w{};
+    w.inner_total = rInner * rInner;
+    int outerSize = rInner + 2 * rOuter;
+    w.outer_total = outerSize * outerSize - w.inner_total;
+    w.inner_values.reserve(w.inner_total);
+    w.outer_values.reserve(w.outer_total);
 
-    int maxRadius = rInner + rOuter;
-    double rInnerSq = (double)rInner * rInner;
-    double rOuterSq = (double)(rInner + rOuter) * (rInner + rOuter);
-
-    for (int dr = -maxRadius; dr <= maxRadius; ++dr) {
-        for (int dc = -maxRadius; dc <= maxRadius; ++dc) {
-            int row = centerRow + dr;
-            int col = centerCol + dc;
-            if (!raster.isValid(row, col)) continue;
-
-            double distSq = dr * dr + dc * dc;
-
-            if (distSq <= rInnerSq) {
-                w.inner_total++;
-                w.inner_values.push_back(raster.at(row, col));
-            } else if (distSq <= rOuterSq) {
-                w.outer_total++;
-                w.outer_values.push_back(raster.at(row, col));
+    for (int r = r0 - rOuter; r < r0 + rInner + rOuter; ++r) {
+        for (int c = c0 - rOuter; c < c0 + rInner + rOuter; ++c) {
+            if (!raster.isValid(r, c)) continue;
+            float v = raster.at(r, c);
+            bool inInner = (r >= r0 && r < r0 + rInner && c >= c0 && c < c0 + rInner);
+            if (inInner) {
+                w.inner_values.push_back(v);
+            } else {
+                w.outer_values.push_back(v);
             }
         }
     }
@@ -118,7 +112,8 @@ struct SpikeResult {
     std::vector<double> poly_y;
 };
 
-/// 全图滑动窗口检测尖刺
+/// 全图滑动方块窗口检测尖刺
+/// (r,c) 为 r_inner×r_inner 内方块的左上角，逐像素滑动
 inline std::vector<DetectedPoint> detectSpikes(
     const RasterView& raster,
     int rInner, int rOuter,
@@ -126,13 +121,11 @@ inline std::vector<DetectedPoint> detectSpikes(
     const double* /*geo*/)
 {
     std::vector<DetectedPoint> results;
-    int maxRadius = rInner + rOuter;
+    int maxBorder = rInner + rOuter;
 
-    for (int row = maxRadius; row < raster.height - maxRadius; ++row) {
-        for (int col = maxRadius; col < raster.width - maxRadius; ++col) {
-            if (!raster.isValid(row, col)) continue;
-
-            CircleWindow w = extractWindow(raster, row, col, rInner, rOuter);
+    for (int r = rOuter; r + rInner + rOuter <= raster.height; ++r) {
+        for (int c = rOuter; c + rInner + rOuter <= raster.width; ++c) {
+            SquareWindow w = extractWindow(raster, r, c, rInner, rOuter);
             if (w.innerValidRatio() < minValidRatio) continue;
             if (w.outerValidRatio() < minValidRatio) continue;
             if (w.inner_values.empty() || w.outer_values.empty()) continue;
@@ -149,8 +142,8 @@ inline std::vector<DetectedPoint> detectSpikes(
             double height = inner_max - altitude;
 
             DetectedPoint p;
-            p.row = row;
-            p.col = col;
+            p.row = r;
+            p.col = c;
             p.altitude = altitude;
             p.height = height;
             results.push_back(p);
@@ -159,146 +152,95 @@ inline std::vector<DetectedPoint> detectSpikes(
     return results;
 }
 
-/// 8-邻接判断
-inline bool isAdjacent(const DetectedPoint& a, const DetectedPoint& b) {
-    int dr = std::abs(a.row - b.row);
-    int dc = std::abs(a.col - b.col);
-    return dr <= 1 && dc <= 1 && (dr + dc > 0);
-}
-
-/// 连通分量标记（BFS，8-邻接）
-inline std::vector<std::vector<int>> findConnectedComponents(
-    const std::vector<DetectedPoint>& points)
-{
-    int n = (int)points.size();
-    std::vector<bool> visited(n, false);
-    std::vector<std::vector<int>> components;
-
-    for (int i = 0; i < n; ++i) {
-        if (visited[i]) continue;
-
-        std::vector<int> comp;
-        std::queue<int> q;
-        q.push(i);
-        visited[i] = true;
-
-        while (!q.empty()) {
-            int cur = q.front(); q.pop();
-            comp.push_back(cur);
-
-            for (int j = 0; j < n; ++j) {
-                if (visited[j]) continue;
-                if (isAdjacent(points[cur], points[j])) {
-                    visited[j] = true;
-                    q.push(j);
-                }
-            }
-        }
-        components.push_back(comp);
-    }
-    return components;
-}
-
-/// 像素坐标 → 地理坐标
-inline std::pair<double,double> pixelToGeo(int row, int col, const double* geo) {
-    double x = geo[0] + col * geo[1] + row * geo[2];
-    double y = geo[3] + col * geo[4] + row * geo[5];
-    return {x, y};
-}
-
-/// 将检出像素的外轮廓转为 Polygon
-inline void buildPixelOutline(const std::vector<DetectedPoint>& points,
-                               const std::vector<int>& indices,
-                               const double* geo,
-                               SpikeResult& result) {
-    // 遍历每个检出像素的 4 条边，排除内部边（邻像素也在组内的边）
-    std::map<uint64_t, uint64_t> edgeMap;
-    const int big = 100000; // 行*big+列 编码角点，假设 DSM ≤ 99999
-
-    for (int idx : indices) {
-        int r = points[idx].row;
-        int c = points[idx].col;
-
-        auto addEdge = [&](int r0, int c0, int r1, int c1, int nr, int nc) {
-            // 检查相邻像素 (nr,nc) 是否也在组内
-            bool neighborInSet = false;
-            for (int idx2 : indices) {
-                if (points[idx2].row == nr && points[idx2].col == nc) {
-                    neighborInSet = true;
-                    break;
-                }
-            }
-            if (!neighborInSet) {
-                uint64_t k0 = (uint64_t)r0 * big + c0;
-                uint64_t k1 = (uint64_t)r1 * big + c1;
-                edgeMap[k0] = k1;
-            }
-        };
-
-        // 上边: (r,c)→(r,c+1), 邻像素 (r-1,c)
-        addEdge(r, c, r, c+1, r-1, c);
-        // 右边: (r,c+1)→(r+1,c+1), 邻像素 (r,c+1)
-        addEdge(r, c+1, r+1, c+1, r, c+1);
-        // 下边: (r+1,c+1)→(r+1,c), 邻像素 (r+1,c)
-        addEdge(r+1, c+1, r+1, c, r+1, c);
-        // 左边: (r+1,c)→(r,c), 邻像素 (r,c-1)
-        addEdge(r+1, c, r, c, r, c-1);
-    }
-
-    if (edgeMap.empty()) return;
-
-    // 链式追踪边界
-    uint64_t start = edgeMap.begin()->first;
-    uint64_t cur = start;
-    do {
-        int gr = (int)(cur / big);
-        int gc = (int)(cur % big);
-        auto [gx, gy] = pixelToGeo(gr, gc, geo);
-        result.poly_x.push_back(gx);
-        result.poly_y.push_back(gy);
-        cur = edgeMap[cur];
-    } while (cur != start);
-    // 闭合
-    auto [gx, gy] = pixelToGeo((int)(start / big), (int)(start % big), geo);
-    result.poly_x.push_back(gx);
-    result.poly_y.push_back(gy);
-}
-
-/// 合并邻近检出点：聚合属性 + 像素轮廓
-inline void mergeComponent(const std::vector<DetectedPoint>& points,
-                            const std::vector<int>& indices,
-                            const double* geo,
-                            SpikeResult& result) {
-    result.altitude = points[indices[0]].altitude;
-    result.height = points[indices[0]].height;
-    double sum_x = 0, sum_y = 0;
-    int count = 0;
-    for (int idx : indices) {
-        auto& p = points[idx];
-        result.rows.push_back(p.row);
-        result.cols.push_back(p.col);
-        sum_x += p.col;
-        sum_y += p.row;
-        count++;
-        if (p.altitude < result.altitude) result.altitude = p.altitude;
-        if (p.height > result.height) result.height = p.height;
-    }
-    result.center_x = sum_x / count;
-    result.center_y = sum_y / count;
-
-    buildPixelOutline(points, indices, geo, result);
-}
-
-/// 合并邻近检出点：8-邻接连通分量 + 像素轮廓
+/// 方块合并：像素掩码 → 连通分量 → 像素轮廓
 inline std::vector<SpikeResult> mergeAdjacent(
-    const std::vector<DetectedPoint>& points, const double* geo)
+    const std::vector<DetectedPoint>& points, int rInner,
+    int rasterW, int rasterH, const double* geo)
 {
-    auto comps = findConnectedComponents(points);
+    if (points.empty()) return {};
+
+    // 构建掩码
+    size_t totalPx = (size_t)rasterH * rasterW;
+    std::vector<bool> spikeMask(totalPx, false);
+    for (auto& p : points)
+        for (int dr = 0; dr < rInner; ++dr)
+            for (int dc = 0; dc < rInner; ++dc)
+                spikeMask[(p.row + dr) * rasterW + (p.col + dc)] = true;
+
+    const int big = 100000;
     std::vector<SpikeResult> results;
-    for (auto& comp : comps) {
-        SpikeResult r;
-        mergeComponent(points, comp, geo, r);
-        results.push_back(r);
+    std::vector<bool> visited(totalPx, false);
+
+    for (int r = 0; r < rasterH; ++r) {
+        for (int c = 0; c < rasterW; ++c) {
+            int idx = r * rasterW + c;
+            if (!spikeMask[idx] || visited[idx]) continue;
+
+            // BFS
+            std::vector<std::pair<int,int>> compPixels;
+            std::queue<int> q; q.push(idx); visited[idx] = true;
+            while (!q.empty()) {
+                int ci = q.front(); q.pop();
+                int cr = ci / rasterW, cc = ci % rasterW;
+                compPixels.push_back({cr, cc});
+                for (int dr = -1; dr <= 1; ++dr) {
+                    for (int dc = -1; dc <= 1; ++dc) {
+                        if (dr == 0 && dc == 0) continue;
+                        int nr = cr + dr, nc = cc + dc;
+                        if (nr < 0 || nr >= rasterH || nc < 0 || nc >= rasterW) continue;
+                        int nIdx = nr * rasterW + nc;
+                        if (spikeMask[nIdx] && !visited[nIdx]) {
+                            visited[nIdx] = true; q.push(nIdx);
+                        }
+                    }
+                }
+            }
+
+            // 计算该分量的独立属性（找与此分量重叠的检出方块）
+            SpikeResult sr;
+            sr.altitude = 1e30; sr.height = 0;
+            for (auto& p : points) {
+                for (int dr = 0; dr < rInner; ++dr) {
+                    for (int dc = 0; dc < rInner; ++dc) {
+                        int pi = (p.row + dr) * rasterW + (p.col + dc);
+                        if (spikeMask[pi] && visited[pi]) {
+                            if (p.altitude < sr.altitude) sr.altitude = p.altitude;
+                            if (p.height > sr.height) sr.height = p.height;
+                            goto nextPoint;
+                        }
+                    }
+                }
+                nextPoint:;
+            }
+            sr.center_x = sr.center_y = 0;
+
+            std::map<uint64_t, uint64_t> edgeMap;
+            for (auto& [cr, cc] : compPixels) {
+                auto addEdge = [&](int r0, int c0, int r1, int c1, int nr, int nc) {
+                    int nIdx = nr * rasterW + nc;
+                    bool inSet = (nr >= 0 && nr < rasterH && nc >= 0 && nc < rasterW && spikeMask[nIdx]);
+                    if (!inSet) edgeMap[(uint64_t)r0 * big + c0] = (uint64_t)r1 * big + c1;
+                };
+                addEdge(cr, cc, cr, cc+1, cr-1, cc);
+                addEdge(cr, cc+1, cr+1, cc+1, cr, cc+1);
+                addEdge(cr+1, cc+1, cr+1, cc, cr+1, cc);
+                addEdge(cr+1, cc, cr, cc, cr, cc-1);
+            }
+
+            if (!edgeMap.empty()) {
+                uint64_t start = edgeMap.begin()->first;
+                uint64_t cur = start;
+                do {
+                    int gr = (int)(cur / big), gc = (int)(cur % big);
+                    sr.poly_x.push_back(geo[0] + gc*geo[1] + gr*geo[2]);
+                    sr.poly_y.push_back(geo[3] + gc*geo[4] + gr*geo[5]);
+                    cur = edgeMap[cur];
+                } while (cur != start);
+                sr.poly_x.push_back(sr.poly_x[0]);
+                sr.poly_y.push_back(sr.poly_y[0]);
+            }
+            results.push_back(sr);
+        }
     }
     return results;
 }

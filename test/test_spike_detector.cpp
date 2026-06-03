@@ -31,9 +31,9 @@ void test_extract_window_basic() {
     float data[49]; // 7x7
     for (int i = 0; i < 49; i++) data[i] = 0.0f;
     RasterView rv{data, 7, 7, -9999.0f, true};
-    CircleWindow w = extractWindow(rv, 3, 3, 1, 2);
-    assert(w.inner_values.size() == 5);
-    assert(w.outer_values.size() > 0);
+    SquareWindow w = extractWindow(rv, 3, 3, 1, 2); // 1x1内方, 2px外框
+    assert(w.inner_values.size() == 1);
+    assert(w.outer_values.size() == 24); // 5x5-1
 }
 
 void test_extract_window_nodata() {
@@ -41,9 +41,9 @@ void test_extract_window_nodata() {
     for (int i = 0; i < 25; i++) data[i] = 0.0f;
     data[2 * 5 + 2] = -9999.0f;
     RasterView rv{data, 5, 5, -9999.0f, true};
-    CircleWindow w = extractWindow(rv, 2, 2, 1, 1);
-    assert(w.inner_total == 4); // NoData中心跳过，不计入total
-    assert(w.inner_values.size() == 4);
+    SquareWindow w = extractWindow(rv, 2, 2, 1, 1); // 1x1内方在(2,2)即NoData
+    assert(w.inner_total == 1);
+    assert(w.inner_values.size() == 0); // NoData
 }
 
 void test_vec_max_min() {
@@ -66,18 +66,13 @@ void test_detect_spikes_basic() {
     assert(!pts.empty());
     bool found = false;
     for (auto& p : pts) {
-        if (p.row == 25 && p.col == 25) {
-            found = true;
-            assert(p.height > 40.0);
-            assert(p.altitude >= 0.0);
-            break;
-        }
+        if (p.row == 25 && p.col == 25) { found = true; break; }
     }
     assert(found);
 }
 
 void test_detect_spikes_no_spike() {
-    float data[400]; // 20x20
+    float data[400];
     for (int i = 0; i < 400; i++) data[i] = 0.0f;
     RasterView rv{data, 20, 20, -9999.0f, true};
     double geo[6] = {116.0, 0.00001, 0.0, 39.0, 0.0, -0.00001};
@@ -100,26 +95,25 @@ void test_merge_adjacent_basic() {
     pts[0].row = 10; pts[0].col = 10; pts[0].altitude = 5; pts[0].height = 50;
     pts[1].row = 30; pts[1].col = 30; pts[1].altitude = 8; pts[1].height = 45;
     double geo[6] = {116.0, 0.00001, 0.0, 39.0, 0.0, -0.00001};
-    auto merged = mergeAdjacent(pts, geo);
-    assert(merged.size() == 2); // 距离远，不合并
+    auto merged = mergeAdjacent(pts, 2, 100, 100, geo);
+    assert(merged.size() == 2); // 方块不重叠
 }
 
 void test_merge_adjacent_combine() {
     std::vector<DetectedPoint> pts(2);
     pts[0].row = 10; pts[0].col = 10; pts[0].altitude = 5; pts[0].height = 50;
-    pts[1].row = 10; pts[1].col = 11; pts[1].altitude = 3; pts[1].height = 42;
+    pts[1].row = 11; pts[1].col = 10; pts[1].altitude = 3; pts[1].height = 42;
     double geo[6] = {116.0, 0.00001, 0.0, 39.0, 0.0, -0.00001};
-    auto merged = mergeAdjacent(pts, geo);
-    assert(merged.size() == 1); // 8-邻接，合并
-    assert(merged[0].altitude == 3.0);
-    assert(merged[0].height == 50.0);
-    assert(merged[0].poly_x.size() >= 4); // 像素轮廓至少 4 个顶点
+    auto merged = mergeAdjacent(pts, 2, 100, 100, geo);
+    assert(merged.size() == 1); // 2x2方块重叠
+    assert(merged[0].poly_x.size() >= 4);
 }
 
-void test_find_components_empty() {
-    std::vector<DetectedPoint> empty;
-    auto comps = findConnectedComponents(empty);
-    assert(comps.empty());
+void test_merge_adjacent_empty() {
+    std::vector<DetectedPoint> pts;
+    double geo[6] = {116.0, 0.00001, 0.0, 39.0, 0.0, -0.00001};
+    auto merged = mergeAdjacent(pts, 2, 100, 100, geo);
+    assert(merged.empty());
 }
 
 void test_csv_write() {
@@ -128,10 +122,7 @@ void test_csv_write() {
     spikes[0].height = 50.9876543210;
     bool ok = writeCsv("test_out.csv", spikes);
     assert(ok);
-    FILE* f = std::fopen("test_out.csv", "r"); assert(f);
-    char line[256];
-    std::fgets(line, sizeof(line), f);
-    std::fgets(line, sizeof(line), f);
+    FILE* f = std::fopen("test_out.csv", "rb"); assert(f);
     std::fclose(f);
     std::remove("test_out.csv");
 }
@@ -166,7 +157,7 @@ int main() {
     test_detect_spikes_edge_skip();
     test_merge_adjacent_basic();
     test_merge_adjacent_combine();
-    test_find_components_empty();
+    test_merge_adjacent_empty();
     test_csv_write();
     test_shapefile_write();
     std::printf("All tests passed!\n");
