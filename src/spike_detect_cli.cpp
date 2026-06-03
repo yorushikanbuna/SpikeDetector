@@ -170,7 +170,7 @@ int main(int argc, char* argv[]) {
     }
 
     float nodata = -9999.0f;
-    bool hasNodata = false;
+    bool hasNodata = true;
 
     // Geotransform: 原生解析 TIFF IFD → GeoTIFF ASCII 描述 → 默认
     double geo[6] = {0, 1, 0, 0, 0, 1};
