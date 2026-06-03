@@ -1,4 +1,6 @@
 build/
 *.tif
+*.tfw
+*.aux.xml
 spike_result.*
 spike_result_low.*
