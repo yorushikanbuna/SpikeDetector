@@ -3,9 +3,102 @@
 #include <tiffio.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <vector>
+
+/// 直接解析 TIFF 二进制 IFD 目录读取 GeoTIFF geotransform
+/// 不依赖 libtiff 标签注册，跨平台零额外依赖
+static bool readGeoTiffFromFile(const char* path, double geo[6]) {
+    FILE* f = std::fopen(path, "rb");
+    if (!f) return false;
+
+    // 读 TIFF 头：字节序 + 魔数 + 首个 IFD 偏移
+    uint8_t hdr[8];
+    if (std::fread(hdr, 1, 8, f) != 8) { std::fclose(f); return false; }
+    bool little = (hdr[0] == 0x49 && hdr[1] == 0x49);
+    bool big    = (hdr[0] == 0x4D && hdr[1] == 0x4D);
+    if ((!little && !big) || hdr[2] != 42 || hdr[3] != 0) { std::fclose(f); return false; }
+
+    auto read16 = [&]() -> uint16_t {
+        uint8_t b[2]; std::fread(b,1,2,f);
+        if (little) return b[0] | (b[1]<<8);
+        else        return (b[0]<<8) | b[1];
+    };
+    auto read32 = [&]() -> uint32_t {
+        uint8_t b[4]; std::fread(b,1,4,f);
+        if (little) return b[0]|(b[1]<<8)|(b[2]<<16)|(b[3]<<24);
+        else        return (b[0]<<24)|(b[1]<<16)|(b[2]<<8)|b[3];
+    };
+    auto read64 = [&]() -> uint64_t {
+        uint32_t lo = read32(), hi = read32();
+        if (little) return lo | ((uint64_t)hi << 32);
+        else        return ((uint64_t)lo << 32) | hi;
+    };
+
+    // 跳到第一个 IFD
+    uint32_t ifdOff = little ? (hdr[4]|(hdr[5]<<8)|(hdr[6]<<16)|(hdr[7]<<24))
+                             : ((hdr[4]<<24)|(hdr[5]<<16)|(hdr[6]<<8)|hdr[7]);
+    std::fseek(f, (long)ifdOff, SEEK_SET);
+
+    uint16_t nEntries = read16();
+    double pixScale[3] = {0}, tiePoint[6] = {0};
+    bool hasScale = false, hasTie = false, hasTrans = false;
+    double trans[16] = {0};
+
+    for (uint16_t i = 0; i < nEntries; i++) {
+        uint16_t tag  = read16();
+        uint16_t type = read16();
+        uint32_t count = read32();
+        uint32_t valOff = read32();
+        long curPos = std::ftell(f);
+
+        if (tag == 33550 && type == 12 && count >= 3) {  // ModelPixelScaleTag
+            std::fseek(f, (long)valOff, SEEK_SET);
+            for (uint32_t j = 0; j < 3 && j < count; j++) {
+                uint64_t raw = read64();
+                double d;
+                std::memcpy(&d, &raw, 8);
+                pixScale[j] = d;
+            }
+            hasScale = true;
+        } else if (tag == 33922 && type == 12 && count >= 6) {  // ModelTiepointTag
+            std::fseek(f, (long)valOff, SEEK_SET);
+            for (uint32_t j = 0; j < 6 && j < count; j++) {
+                uint64_t raw = read64();
+                double d;
+                std::memcpy(&d, &raw, 8);
+                tiePoint[j] = d;
+            }
+            hasTie = true;
+        } else if (tag == 34264 && type == 12 && count == 16) {  // ModelTransformationTag
+            std::fseek(f, (long)valOff, SEEK_SET);
+            for (int j = 0; j < 16; j++) {
+                uint64_t raw = read64();
+                double d;
+                std::memcpy(&d, &raw, 8);
+                trans[j] = d;
+            }
+            hasTrans = true;
+        }
+        std::fseek(f, curPos, SEEK_SET);
+    }
+    std::fclose(f);
+
+    if (hasScale && hasTie) {
+        geo[0] = tiePoint[3] - tiePoint[0] * pixScale[0];
+        geo[1] = pixScale[0];  geo[2] = 0;
+        geo[3] = tiePoint[4] - tiePoint[1] * pixScale[1];
+        geo[4] = 0;  geo[5] = -pixScale[1];
+        return true;
+    } else if (hasTrans) {
+        geo[0] = trans[3];  geo[1] = trans[0];  geo[2] = trans[1];
+        geo[3] = trans[7];  geo[4] = trans[4];  geo[5] = trans[5];
+        return true;
+    }
+    return false;
+}
 
 struct Params {
     std::string input;
@@ -79,12 +172,12 @@ int main(int argc, char* argv[]) {
     float nodata = -9999.0f;
     bool hasNodata = false;
 
-    // Geotransform: 从 TIFFTAG_IMAGEDESCRIPTION (270) 读取 "geo:..." 前缀
+    // Geotransform: 原生解析 TIFF IFD → GeoTIFF ASCII 描述 → 默认
     double geo[6] = {0, 1, 0, 0, 0, 1};
-    char* descStr = nullptr;
-    if (TIFFGetField(tif, TIFFTAG_IMAGEDESCRIPTION, &descStr)) {
-        sscanf(descStr, "geo:%lf,%lf,%lf,%lf,%lf,%lf",
-            &geo[0], &geo[1], &geo[2], &geo[3], &geo[4], &geo[5]);
+    if (!readGeoTiffFromFile(p.input.c_str(), geo)) {
+        char* ds = nullptr;
+        if (TIFFGetField(tif, TIFFTAG_IMAGEDESCRIPTION, &ds))
+            sscanf(ds, "geo:%lf,%lf,%lf,%lf,%lf,%lf", &geo[0],&geo[1],&geo[2],&geo[3],&geo[4],&geo[5]);
     }
     std::printf("GeoTransform: [%.6f, %.6f, %.6f, %.6f, %.6f, %.6f]\n",
         geo[0], geo[1], geo[2], geo[3], geo[4], geo[5]);
