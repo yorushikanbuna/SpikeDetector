@@ -58,6 +58,12 @@ cmake --build . --config Release
 ./build/Release/spike_detect.exe \
     --input test_output/dsm/dsm.tif \
     --output test_output/result_default/spike_result
+
+# 指定输出坐标系
+./build/Release/spike_detect.exe \
+    --input test_output/dsm/dsm.tif \
+    --output test_output/result_default/spike_result \
+    --epsg 3857
 ```
 
 ## 命令行参数
@@ -70,6 +76,7 @@ cmake --build . --config Release
 | `--r-outer` | int | 3 | 外围一圈宽度（像素） |
 | `--threshold` | float | 40.0 | 判定阈值（米） |
 | `--min-valid` | float | 0.5 | 窗口有效像素最低比例 |
+| `--epsg` | string | 4326 | 输出坐标系 EPSG 代码 |
 
 ## 算法原理
 
@@ -110,14 +117,14 @@ max(内圆) - max(外环) > threshold  →  尖刺
 
 ## 输出格式
 
-每次运行生成 7 个文件：
+每次运行生成 6 个文件：
 
 | 文件 | 说明 |
 |------|------|
 | `.shp` | Polygon 几何（检出像素外轮廓，EPSG:4326） |
 | `.shx` | 空间索引 |
 | `.dbf` | 属性表 |
-| `.prj` | 坐标系声明（WGS84） |
+| `.prj` | 坐标系声明（默认 EPSG:4326，通过 `--epsg` 指定） |
 | `.cpg` | 编码声明（UTF-8） |
 | `.csv` | 文本结果（同 DBF 字段） |
 
@@ -126,11 +133,11 @@ max(内圆) - max(外环) > threshold  →  尖刺
 | 字段 | 类型 | 长度 | 说明 |
 |------|------|------|------|
 | Name | String | 32 | `障碍物_1`, `障碍物_2`, ... |
-| Type | String | 32 | `Obstacle` |
+| Type | String | 32 | `building` |
 | Altitude | Real | 31.10 | 基准面高程 (m) |
 | Height | Real | 31.10 | 尖刺高度 (m) |
 | Color | String | 32 | `#00FBFF` |
-| Spec | String | 193 | 预留（空） |
+| Spec | String | 193 | `NULL` |
 
 ## 运行测试
 
