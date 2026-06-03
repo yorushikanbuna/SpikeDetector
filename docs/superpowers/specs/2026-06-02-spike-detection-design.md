@@ -7,9 +7,9 @@
 ## 技术选型
 
 - **语言**：C++17
-- **外部依赖**：libtiff（唯一第三方库，用于读写 GeoTIFF）
+- **外部依赖**：libtiff（唯一第三方库，通过 CMake FetchContent 自动获取）
 - **构建系统**：CMake 3.16+
-- **输入要求**：DSM GeoTIFF 坐标系为 EPSG:4326（WGS84 经纬度），geotransform 直接输出经纬度坐标
+- **输入要求**：DSM GeoTIFF 坐标系为 EPSG:4326（WGS84 经纬度），geotransform 通过 TIFFTAG_IMAGEDESCRIPTION ASCII 标签存储，辅以 .tfw 世界文件供 GIS 软件读取
 
 ## 项目结构
 
@@ -65,11 +65,11 @@ GeoTIFF → libtiff 读取 → float* 栅格 + geotransform + nodata
     → 判据: max(内圆) - max(外环) > threshold
     → 计算 Altitude = min(内圆 ∪ 外环)
     → 计算 Height = max(内圆) - Altitude
-  → 候选尖刺列表
-  → 连通分量合并（相邻检出点归为一组）
-    → 组内各检出点的内圆 Polygon 做几何 Union
-    → 合并后属性：Altitude = 组内 min(Altitude), Height = 组内 max(Height)
-  → Shapefile 输出（EPSG:4326 + DBF 属性表）
+  → 候选尖刺像素列表
+  → 连通分量合并（8-邻接归组）
+    → 组内检出像素的外轮廓作为 Polygon
+    → 属性：Altitude = 组内 min, Height = 组内 max
+  → Shapefile 输出（Polygon, EPSG:4326, .prj/.cpg）+ CSV
 ```
 
 ## 双圈几何模型
@@ -140,7 +140,7 @@ Height = max(内圆) - Altitude
 | Color | String (C) | 32 | 0 | 固定颜色值，默认 `#00FBFF` |
 | Spec | String (C) | 193 | 0 | 预留字段，默认空字符串 |
 
-**Polygon 生成规则**：单个检出点以中心像素为圆心、r_inner 为半径生成正 N 边形近似圆形。若多个相邻检出点被合并为一组，则取组内所有内圆 Polygon 的几何 Union 作为输出多边形。所有顶点通过 geotransform 转换为 WGS84 经纬度坐标。
+**Polygon 生成规则**：每个检出像素为一个地理坐标方格。同一连通分量内，剔除相邻像素间的内部边，剩余边界边链式追踪形成闭合 Polygon。所有角点通过 geotransform 转换为 WGS84 经纬度坐标。
 
 ### CSV（`spike_result.csv`）
 
@@ -161,8 +161,8 @@ Height = max(内圆) - Altitude
 
 同一物理尖刺在相邻像素上可能被多次检出，需合并：
 
-1. **连通分量标记**：所有候选检出点，8-邻接（上下左右+对角线）的归为同一个连通分量，无需额外参数
-2. **几何合并**：组内每个检出点已有一个内圆 Polygon（正 N 边形），将所有内圆 Polygon 做几何 Union，得到该组的合并 Polygon
+1. **连通分量标记**：所有候选检出像素，8-邻接的归为同一连通分量
+2. **几何合并**：组内各像素的四条边中，与相邻像素共享的边为内部边（剔除），剩余边为外边界，链式追踪形成闭合 Polygon
 3. **属性合并**：
    - Altitude = 组内所有检出点的 min(Altitude)（取最低基准面）
    - Height = 组内所有检出点的 max(Height)（取最高突出值）
