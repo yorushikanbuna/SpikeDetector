@@ -14,6 +14,7 @@ struct Params {
     int rOuter = 3;
     float threshold = 40.0f;
     double minValidRatio = 0.5;
+    std::string epsg = "4326";
 };
 
 bool parseArgs(int argc, char* argv[], Params& p) {
@@ -30,6 +31,8 @@ bool parseArgs(int argc, char* argv[], Params& p) {
             p.threshold = (float)std::atof(argv[++i]);
         else if (std::strcmp(argv[i], "--min-valid") == 0 && i + 1 < argc)
             p.minValidRatio = std::atof(argv[++i]);
+        else if (std::strcmp(argv[i], "--epsg") == 0 && i + 1 < argc)
+            p.epsg = argv[++i];
         else {
             std::fprintf(stderr, "Unknown parameter: %s\n", argv[i]);
             return false;
@@ -43,6 +46,7 @@ bool parseArgs(int argc, char* argv[], Params& p) {
         std::printf("  --r-outer <int>     Outer ring width in pixels (default: 3)\n");
         std::printf("  --threshold <float> Detection threshold in meters (default: 40.0)\n");
         std::printf("  --min-valid <float> Minimum valid pixel ratio (default: 0.5)\n");
+        std::printf("  --epsg <code>       Output CRS EPSG code (default: 4326)\n");
         return false;
     }
     return true;
@@ -74,12 +78,6 @@ int main(int argc, char* argv[]) {
 
     float nodata = -9999.0f;
     bool hasNodata = false;
-    char* nodataText = nullptr;
-    if (TIFFGetField(tif, TIFFTAG_GDAL_NODATA, &nodataText)) {
-        nodata = (float)std::atof(nodataText);
-        hasNodata = true;
-        std::printf("NoData value: %.1f\n", nodata);
-    }
 
     // Geotransform: 从 TIFFTAG_IMAGEDESCRIPTION (270) 读取 "geo:..." 前缀
     double geo[6] = {0, 1, 0, 0, 0, 1};
@@ -111,7 +109,7 @@ int main(int argc, char* argv[]) {
         std::fprintf(stderr, "CSV write failed\n");
     }
 
-    if (writeShapefile(p.output, spikes)) {
+    if (writeShapefile(p.output, spikes, p.epsg)) {
         std::printf("Shapefile output: %s.shp/shx/dbf (%zu records)\n", p.output.c_str(), spikes.size());
     } else {
         std::fprintf(stderr, "Shapefile write failed\n");

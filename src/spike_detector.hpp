@@ -333,7 +333,7 @@ inline bool writeCsv(const std::string& path, const std::vector<SpikeResult>& sp
     std::fprintf(f, "Name,Type,Altitude,Height,Color,Spec\n");
     for (size_t i = 0; i < spikes.size(); ++i) {
         auto& s = spikes[i];
-        std::fprintf(f, "障碍物_%zu,Obstacle,%.10f,%.10f,#00FBFF,\n",
+        std::fprintf(f, "障碍物_%zu,building,%.10f,%.10f,#00FBFF,NULL\n",
             i + 1, s.altitude, s.height);
     }
     std::fclose(f);
@@ -343,7 +343,8 @@ inline bool writeCsv(const std::string& path, const std::vector<SpikeResult>& sp
 // ===== Shapefile 输出（多边形） =====
 
 inline bool writeShapefile(const std::string& basePath,
-                            const std::vector<SpikeResult>& spikes) {
+                            const std::vector<SpikeResult>& spikes,
+                            const std::string& epsg = "4326") {
     std::string shpPath = basePath + ".shp";
     std::string shxPath = basePath + ".shx";
     std::string dbfPath = basePath + ".dbf";
@@ -498,7 +499,7 @@ inline bool writeShapefile(const std::string& basePath,
         std::fwrite(buf, 1, len, dbf);
         for (int j = len; j < 32; j++) std::fputc(' ', dbf);
 
-        const char* typeStr = "Obstacle";
+        const char* typeStr = "building";
         len = (int)std::strlen(typeStr);
         std::fwrite(typeStr, 1, len, dbf);
         for (int j = len; j < 32; j++) std::fputc(' ', dbf);
@@ -518,18 +519,22 @@ inline bool writeShapefile(const std::string& basePath,
         std::fwrite(colorStr, 1, len, dbf);
         for (int j = len; j < 32; j++) std::fputc(' ', dbf);
 
-        for (int j = 0; j < 193; j++) std::fputc(' ', dbf);
+        // Spec: "NULL"
+        const char* specStr = "NULL";
+        int specLen = (int)std::strlen(specStr);
+        std::fwrite(specStr, 1, specLen, dbf);
+        for (int j = specLen; j < 193; j++) std::fputc(' ', dbf);
     }
 
     std::fclose(shp);
     std::fclose(shx);
     std::fclose(dbf);
 
-    // 写 .prj 文件（声明 EPSG:4326 坐标系）
+    // 写 .prj 文件（EPSG 代码，QGIS/ArcGIS 可直接识别）
     std::string prjPath = basePath + ".prj";
     FILE* prj = std::fopen(prjPath.c_str(), "w");
     if (prj) {
-        std::fprintf(prj, "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563,AUTHORITY[\"EPSG\",\"7030\"]],AUTHORITY[\"EPSG\",\"6326\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4326\"]]\n");
+        std::fprintf(prj, "EPSG:%s\n", epsg.c_str());
         std::fclose(prj);
     }
 

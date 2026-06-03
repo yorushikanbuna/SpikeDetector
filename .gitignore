@@ -1,2 +1,5 @@
 build/
+build_new/
+build_final/
 test_output/
+.idea/
