@@ -2,13 +2,13 @@
 
 #include <vector>
 #include <cmath>
-#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <limits>
 #include <queue>
+#include <map>
 
 // MSVC 兼容 snprintf
 #if defined(_MSC_VER) && _MSC_VER < 1900
@@ -101,18 +101,11 @@ inline float vecMin(const std::vector<float>& v) {
     return m;
 }
 
-// Math constant for MSVC compatibility
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
-
-/// 单个检出点
+/// 单个检出点（像素级）
 struct DetectedPoint {
     int row, col;
     double altitude;
     double height;
-    std::vector<double> poly_x;
-    std::vector<double> poly_y;
 };
 
 /// 合并后的尖刺结果
@@ -125,25 +118,12 @@ struct SpikeResult {
     std::vector<double> poly_y;
 };
 
-/// 生成内圆 Polygon 顶点（N=16 边正多边形，自动闭合：17 个顶点）
-inline void buildCirclePolygon(DetectedPoint& p, int rInner, const double* geo, int N = 16) {
-    p.poly_x.reserve(N + 1);
-    p.poly_y.reserve(N + 1);
-    for (int i = 0; i <= N; ++i) {
-        double angle = 2.0 * M_PI * i / N;
-        double dx = rInner * std::cos(angle);
-        double dy = rInner * std::sin(angle);
-        p.poly_x.push_back(geo[0] + (p.col + dx) * geo[1] + (p.row + dy) * geo[2]);
-        p.poly_y.push_back(geo[3] + (p.col + dx) * geo[4] + (p.row + dy) * geo[5]);
-    }
-}
-
 /// 全图滑动窗口检测尖刺
 inline std::vector<DetectedPoint> detectSpikes(
     const RasterView& raster,
     int rInner, int rOuter,
     float threshold, double minValidRatio,
-    const double* geo)
+    const double* /*geo*/)
 {
     std::vector<DetectedPoint> results;
     int maxRadius = rInner + rOuter;
@@ -173,7 +153,6 @@ inline std::vector<DetectedPoint> detectSpikes(
             p.col = col;
             p.altitude = altitude;
             p.height = height;
-            buildCirclePolygon(p, rInner, geo);
             results.push_back(p);
         }
     }
@@ -220,17 +199,76 @@ inline std::vector<std::vector<int>> findConnectedComponents(
     return components;
 }
 
-/// 凸包 Union 近似：收集组内所有顶点，计算凸包
-inline void mergeComponent(const std::vector<DetectedPoint>& points,
-                            const std::vector<int>& indices,
-                            SpikeResult& result) {
-    std::vector<double> all_x, all_y;
+/// 像素坐标 → 地理坐标
+inline std::pair<double,double> pixelToGeo(int row, int col, const double* geo) {
+    double x = geo[0] + col * geo[1] + row * geo[2];
+    double y = geo[3] + col * geo[4] + row * geo[5];
+    return {x, y};
+}
+
+/// 将检出像素的外轮廓转为 Polygon
+inline void buildPixelOutline(const std::vector<DetectedPoint>& points,
+                               const std::vector<int>& indices,
+                               const double* geo,
+                               SpikeResult& result) {
+    // 遍历每个检出像素的 4 条边，排除内部边（邻像素也在组内的边）
+    std::map<uint64_t, uint64_t> edgeMap;
+    const int big = 100000; // 行*big+列 编码角点，假设 DSM ≤ 99999
+
     for (int idx : indices) {
-        auto& p = points[idx];
-        all_x.insert(all_x.end(), p.poly_x.begin(), p.poly_x.end());
-        all_y.insert(all_y.end(), p.poly_y.begin(), p.poly_y.end());
+        int r = points[idx].row;
+        int c = points[idx].col;
+
+        auto addEdge = [&](int r0, int c0, int r1, int c1, int nr, int nc) {
+            // 检查相邻像素 (nr,nc) 是否也在组内
+            bool neighborInSet = false;
+            for (int idx2 : indices) {
+                if (points[idx2].row == nr && points[idx2].col == nc) {
+                    neighborInSet = true;
+                    break;
+                }
+            }
+            if (!neighborInSet) {
+                uint64_t k0 = (uint64_t)r0 * big + c0;
+                uint64_t k1 = (uint64_t)r1 * big + c1;
+                edgeMap[k0] = k1;
+            }
+        };
+
+        // 上边: (r,c)→(r,c+1), 邻像素 (r-1,c)
+        addEdge(r, c, r, c+1, r-1, c);
+        // 右边: (r,c+1)→(r+1,c+1), 邻像素 (r,c+1)
+        addEdge(r, c+1, r+1, c+1, r, c+1);
+        // 下边: (r+1,c+1)→(r+1,c), 邻像素 (r+1,c)
+        addEdge(r+1, c+1, r+1, c, r+1, c);
+        // 左边: (r+1,c)→(r,c), 邻像素 (r,c-1)
+        addEdge(r+1, c, r, c, r, c-1);
     }
 
+    if (edgeMap.empty()) return;
+
+    // 链式追踪边界
+    uint64_t start = edgeMap.begin()->first;
+    uint64_t cur = start;
+    do {
+        int gr = (int)(cur / big);
+        int gc = (int)(cur % big);
+        auto [gx, gy] = pixelToGeo(gr, gc, geo);
+        result.poly_x.push_back(gx);
+        result.poly_y.push_back(gy);
+        cur = edgeMap[cur];
+    } while (cur != start);
+    // 闭合
+    auto [gx, gy] = pixelToGeo((int)(start / big), (int)(start % big), geo);
+    result.poly_x.push_back(gx);
+    result.poly_y.push_back(gy);
+}
+
+/// 合并邻近检出点：聚合属性 + 像素轮廓
+inline void mergeComponent(const std::vector<DetectedPoint>& points,
+                            const std::vector<int>& indices,
+                            const double* geo,
+                            SpikeResult& result) {
     result.altitude = points[indices[0]].altitude;
     result.height = points[indices[0]].height;
     double sum_x = 0, sum_y = 0;
@@ -248,66 +286,18 @@ inline void mergeComponent(const std::vector<DetectedPoint>& points,
     result.center_x = sum_x / count;
     result.center_y = sum_y / count;
 
-    int n = (int)all_x.size();
-    if (n < 3) {
-        result.poly_x = all_x;
-        result.poly_y = all_y;
-        return;
-    }
-
-    // Graham Scan
-    int pivot = 0;
-    for (int i = 1; i < n; ++i) {
-        if (all_y[i] < all_y[pivot] || (all_y[i] == all_y[pivot] && all_x[i] < all_x[pivot]))
-            pivot = i;
-    }
-
-    std::vector<int> order(n);
-    for (int i = 0; i < n; ++i) order[i] = i;
-    double px = all_x[pivot], py = all_y[pivot];
-    std::sort(order.begin(), order.end(), [&](int a, int b) {
-        if (a == pivot) return true;
-        if (b == pivot) return false;
-        double angle_a = std::atan2(all_y[a] - py, all_x[a] - px);
-        double angle_b = std::atan2(all_y[b] - py, all_x[b] - px);
-        if (std::abs(angle_a - angle_b) < 1e-12)
-            return (all_x[a]-px)*(all_x[a]-px) + (all_y[a]-py)*(all_y[a]-py)
-                 < (all_x[b]-px)*(all_x[b]-px) + (all_y[b]-py)*(all_y[b]-py);
-        return angle_a < angle_b;
-    });
-
-    std::vector<int> hull;
-    for (int idx : order) {
-        while (hull.size() >= 2) {
-            int b = hull.back();
-            int a = hull[hull.size() - 2];
-            double cross = (all_x[b] - all_x[a]) * (all_y[idx] - all_y[a])
-                         - (all_y[b] - all_y[a]) * (all_x[idx] - all_x[a]);
-            if (cross <= 0) hull.pop_back();
-            else break;
-        }
-        hull.push_back(idx);
-    }
-
-    result.poly_x.reserve(hull.size() + 1);
-    result.poly_y.reserve(hull.size() + 1);
-    for (int idx : hull) {
-        result.poly_x.push_back(all_x[idx]);
-        result.poly_y.push_back(all_y[idx]);
-    }
-    result.poly_x.push_back(all_x[hull[0]]);
-    result.poly_y.push_back(all_y[hull[0]]);
+    buildPixelOutline(points, indices, geo, result);
 }
 
-/// 合并邻近检出点：8-邻接连通分量 + 凸包 Union
+/// 合并邻近检出点：8-邻接连通分量 + 像素轮廓
 inline std::vector<SpikeResult> mergeAdjacent(
-    const std::vector<DetectedPoint>& points)
+    const std::vector<DetectedPoint>& points, const double* geo)
 {
     auto comps = findConnectedComponents(points);
     std::vector<SpikeResult> results;
     for (auto& comp : comps) {
         SpikeResult r;
-        mergeComponent(points, comp, r);
+        mergeComponent(points, comp, geo, r);
         results.push_back(r);
     }
     return results;

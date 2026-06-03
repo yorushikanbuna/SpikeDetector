@@ -70,7 +70,6 @@ void test_detect_spikes_basic() {
             found = true;
             assert(p.height > 40.0);
             assert(p.altitude >= 0.0);
-            assert(p.poly_x.size() == 17);
             break;
         }
     }
@@ -100,27 +99,21 @@ void test_merge_adjacent_basic() {
     std::vector<DetectedPoint> pts(2);
     pts[0].row = 10; pts[0].col = 10; pts[0].altitude = 5; pts[0].height = 50;
     pts[1].row = 30; pts[1].col = 30; pts[1].altitude = 8; pts[1].height = 45;
-    for (int i = 0; i < 2; i++) {
-        pts[i].poly_x = {0.0 + i, 0.001 + i, 0.0005 + i, 0.0 + i};
-        pts[i].poly_y = {0.0, 0.0, 0.001, 0.0};
-    }
-    auto merged = mergeAdjacent(pts);
-    assert(merged.size() == 2);
+    double geo[6] = {116.0, 0.00001, 0.0, 39.0, 0.0, -0.00001};
+    auto merged = mergeAdjacent(pts, geo);
+    assert(merged.size() == 2); // 距离远，不合并
 }
 
 void test_merge_adjacent_combine() {
     std::vector<DetectedPoint> pts(2);
     pts[0].row = 10; pts[0].col = 10; pts[0].altitude = 5; pts[0].height = 50;
     pts[1].row = 10; pts[1].col = 11; pts[1].altitude = 3; pts[1].height = 42;
-    for (int i = 0; i < 2; i++) {
-        pts[i].poly_x = {0.0 + i*0.1, 0.01 + i*0.1, 0.005 + i*0.1, 0.0 + i*0.1};
-        pts[i].poly_y = {0.0, 0.0, 0.01, 0.0};
-    }
-    auto merged = mergeAdjacent(pts);
-    assert(merged.size() == 1);
+    double geo[6] = {116.0, 0.00001, 0.0, 39.0, 0.0, -0.00001};
+    auto merged = mergeAdjacent(pts, geo);
+    assert(merged.size() == 1); // 8-邻接，合并
     assert(merged[0].altitude == 3.0);
     assert(merged[0].height == 50.0);
-    assert(merged[0].poly_x.size() > 3);
+    assert(merged[0].poly_x.size() >= 4); // 像素轮廓至少 4 个顶点
 }
 
 void test_find_components_empty() {

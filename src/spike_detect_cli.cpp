@@ -101,7 +101,7 @@ int main(int argc, char* argv[]) {
                                     p.threshold, p.minValidRatio, geo);
     std::printf("Candidate points: %zu\n", candidates.size());
 
-    auto spikes = mergeAdjacent(candidates);
+    auto spikes = mergeAdjacent(candidates, geo);
     std::printf("Merged spikes: %zu\n", spikes.size());
 
     std::string csvPath = p.output + ".csv";
